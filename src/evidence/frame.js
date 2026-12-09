@@ -11,12 +11,12 @@ export function decodeFrame(bytes) {
   need(Buffer.isBuffer(bytes) && bytes.length === FRAME_SIZE, 'FRAME', 'Invalid commissioning frame width');
   need(bytes.readUInt32LE(0) === MAGIC && bytes.readUInt16LE(4) === 1 &&
     bytes.readUInt16LE(6) === FRAME_SIZE, 'FRAME', 'Unknown commissioning frame envelope');
-  const generation = whole(bytes.readUInt32LE(8), 1, 2, 'generation', 'FRAME');
+  const generation = whole(bytes.readUInt32LE(8), 1, 3, 'generation', 'FRAME');
   const ambient = whole(bytes.readInt32LE(12), -500, 800, 'ambient reading', 'FRAME');
   const inlet = whole(bytes.readInt32LE(16), -500, 800, 'inlet reading', 'FRAME');
   const duty = whole(bytes.readInt32LE(20), 0, 100, 'blower duty', 'FRAME');
   const flags = bytes.readUInt32LE(24);
-  need((flags & ~3) === 0 && bytes.readUInt32LE(28) === 0, 'FRAME', 'Unsupported commissioning flag bits');
+  need((flags & ~7) === 0 && bytes.readUInt32LE(28) === 0, 'FRAME', 'Unsupported commissioning flag bits');
   const pointer = bytes.readBigUInt64LE(32);
   need(pointer !== 0n, 'FRAME', 'Controller did not select a provider');
   return {
@@ -26,6 +26,7 @@ export function decodeFrame(bytes) {
     duty,
     warmup: (flags & 1) !== 0,
     obstructed: (flags & 2) !== 0,
+    claim: (flags & 4) !== 0,
     pointer,
   };
 }
@@ -88,7 +89,8 @@ function compatibleReadings(readings, expected) {
 }
 
 export function validateSample(sample, expectedPhase) {
-  exactKeys(sample, ['phase', 'raw', 'frame', 'pointer', 'provider', 'readings', 'images'],
+  const handoverTiming = sample.holdAtMs === undefined ? [] : ['holdAtMs', 'observedAtMs'];
+  exactKeys(sample, ['phase', 'raw', 'frame', 'pointer', 'provider', 'readings', 'images', ...handoverTiming],
     'phase evidence', 'EVIDENCE');
   need(sample.phase === expectedPhase, 'EVIDENCE', 'Missing or unordered checkpoint evidence');
   digest(sample.raw, 'raw frame', /^[a-f0-9]{80}$/);

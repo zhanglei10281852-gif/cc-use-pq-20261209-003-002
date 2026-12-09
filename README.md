@@ -32,3 +32,26 @@ node src/cli.js coverage --store work --anchor morning
 `compare --store DIR --baseline ID --candidate ID` 对同站点、同工况、同制品、同规则两次试次比较可观察差异。动态装载绝对地址用于查证，比较采用映像相对地址和制品身份。`list` 支持 `--after` 游标及 `--limit`。坏记录在列表中可见。`coverage` 基于参照试次的制品和规则版本归集两个站点的验收覆盖。待复查记录继续可见，即使同组另有通过记录。发现无法读取的记录或达到 `--cap` 扫描上限而还有未扫描数据时，覆盖结论为 `undetermined`。
 
 程序的成功结果以 JSON 输出到标准输出，错误输出到标准错误。退出状态 64 表示参数错误，66 表示记录不存在，73 表示编号已占用，1 表示其他运行错误。通过和待复查均是成功完成并归档的业务结果。
+
+## 双台交接演练
+
+主控制器可以在不停风的情况下更换。普通单台验收即使各自通过，也无法回答交接窗口内是否始终有且仅有一个有效控制者。台架因此支持本地双台交接演练：同一轮试次中同时运行两个真实控制器进程（`primary` 旧台与 `standby` 备用台），两侧都加载相同制品、观察同一工况，并各自执行真正的策略、写出自己的验收帧。
+
+```sh
+node src/cli.js handover-run --store work --id change-1 --site residence --scenario orderly
+node src/cli.js handover-show --store work --id change-1
+node src/cli.js handover-list --store work
+node src/cli.js handover-attest --store work --id change-1
+```
+
+`--scenario` 有三种本地实跑：
+
+- `orderly`：旧台先在确认检查点释放（声明位清零），备用台随后确认接管，时间线上是 旧台控制 → 有序交接 → 备用台控制，结论为 `continuous`。
+- `preempt`：备用台确认时旧台仍声明拥有控制权，产生两侧同时声明的 `overlap` 区间，结论为 `inconclusive`（`overlapping-claim`）。
+- `early`：旧台在备用台确认前就释放风机并退出，留下明确无人控制的 `gap` 区间，并单独记录 `EARLY_EXIT`，结论为 `inconclusive`（`early-exit`）。
+
+每个检查点的帧新增一个控制声明位（flags 第 3 位），仍通过 `/proc/mem` 现场读取并核对映射与入口字节。台架用单一单调时钟记录两侧每次 HOLD 到达时刻，按时间戳（而非记录完成先后）合并出共享时间线：较晚写完记录的一方不会因此被当作有效接班者。时间线把每个区间标成 `controlled`（唯一控制者）、`overlap`（两侧同时声明）、`gap`（明确无人控制且由进程退出造成）或 `transition`（两侧仍在场时释放到确认的有序边界）。
+
+只要任一侧缺失会改变连续性判断的事实——缺少确认检查点、备用台最终未声明、进程未干净退出、帧或映像被篡改、两侧所见制品不一致——分析直接报 `EVIDENCE` 错误，而不会给出连续接班结论。重叠声明、明确无人控制、确认前退出三类情形各自有独立证据码，可在同一案卷中同时出现并相互区分。
+
+交接案卷以独立的 `vent-trace/handover-1` 模式密封为 `*.handover.json`，与单台试次的 `*.json` 共存于同一存储目录但互不干扰：单台的 `list`、`show`、`coverage` 看不到交接案卷，交接案卷用 `handover-*` 命令查询。`handover-attest` 用当前台架制品逐帧复核两侧的映像、符号地址和字节。演练结束后两个控制器进程都必须干净退出（退出码 0），台架在失败路径也会回收残留进程。原有的单台运行、查案与复核方式保持不变。

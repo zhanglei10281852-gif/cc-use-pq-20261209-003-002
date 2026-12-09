@@ -54,6 +54,8 @@ export function validateCapture(capture) {
     'Expected the complete opening and settled sequence');
   const opening = validateSample(capture.samples[0], 1);
   const settled = validateSample(capture.samples[1], 2);
+  need(capture.samples.every((sample) => sample.readings.claim === false),
+    'EVIDENCE', 'Single-controller trial must not carry a control claim');
   need(stableImages(opening, settled), 'EVIDENCE', 'Image identity changed between checkpoints');
   return { opening, settled };
 }

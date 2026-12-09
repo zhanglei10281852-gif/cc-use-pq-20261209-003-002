@@ -6,8 +6,11 @@ import { inspectInventory } from './binary/inventory.js';
 import { compareCases } from './cases/compare.js';
 import { coverage } from './cases/coverage.js';
 import { makeCase, Vault } from './cases/vault.js';
+import { HandoverVault, makeHandoverCase } from './cases/handoverVault.js';
 import { captureRun, checkCondition } from './capture/session.js';
+import { checkScenario, handoverRun } from './capture/handover.js';
 import { attestCase } from './evidence/attest.js';
+import { attestHandover } from './evidence/handoverAttest.js';
 import { checkSite } from './evidence/verdict.js';
 import { identifier, need } from './error.js';
 
@@ -19,6 +22,10 @@ const optionsByCommand = {
   coverage: ['store', 'anchor', 'cap'],
   inventory: [],
   attest: ['store', 'id'],
+  'handover-run': ['store', 'id', 'site', 'scenario'],
+  'handover-show': ['store', 'id'],
+  'handover-list': ['store', 'after', 'limit'],
+  'handover-attest': ['store', 'id'],
 };
 
 const help = [
@@ -30,6 +37,10 @@ const help = [
   '  coverage --store DIR --anchor ID [--cap N]',
   '  inventory',
   '  attest  --store DIR --id ID',
+  '  handover-run    --store DIR --id ID --site LABEL --scenario orderly|preempt|early',
+  '  handover-show   --store DIR --id ID',
+  '  handover-list   --store DIR [--after ID] [--limit N]',
+  '  handover-attest --store DIR --id ID',
 ].join('\n');
 
 export function parseCommand(args) {
@@ -50,6 +61,32 @@ export function parseCommand(args) {
 export async function execute(args) {
   const { name, values } = parseCommand(args);
   if (name === 'inventory') return withBench(inspectInventory);
+  if (name.startsWith('handover-')) {
+    const vault = new HandoverVault(values.store);
+    if (name === 'handover-show') return vault.get(values.id);
+    if (name === 'handover-list') {
+      need(values.limit === undefined || /^\d{1,3}$/.test(values.limit), 'INPUT', 'Invalid list limit');
+      const limit = values.limit === undefined ? undefined : Number(values.limit);
+      need(limit === undefined || limit <= 100, 'INPUT', 'List limit must not exceed 100');
+      return vault.list({ after: values.after, limit });
+    }
+    if (name === 'handover-attest') {
+      const body = await vault.get(values.id);
+      return withBench((bench) => attestHandover(body, bench));
+    }
+    const id = identifier(values.id, 'handover identifier');
+    const scenario = checkScenario(values.scenario);
+    need(typeof values.site === 'string' && values.site.trim().length > 0 && values.site.length <= 32,
+      'INPUT', 'Missing or invalid --site');
+    try {
+      await vault.get(id);
+      need(false, 'CONFLICT', 'Handover case already archived: ' + id);
+    } catch (error) {
+      if (error.code !== 'NOT_FOUND') throw error;
+    }
+    const capture = await withBench((bench) => handoverRun(bench, scenario));
+    return vault.insert(makeHandoverCase({ id, site: values.site.trim(), scenario, capture }));
+  }
   const vault = new Vault(values.store);
   if (name === 'attest') {
     const body = await vault.get(values.id);

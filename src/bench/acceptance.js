@@ -24,6 +24,30 @@ function snapshot(body) {
   };
 }
 
+function handoverSnapshot(body) {
+  const { verdict, capture } = body;
+  return {
+    scenario: body.scenario,
+    site: body.site,
+    outcome: verdict.outcome,
+    reason: verdict.reason,
+    findings: verdict.findings.map(({ code }) => code),
+    timeline: verdict.timeline.map(({ kind, claimants, effective }) => ({ kind, claimants, effective })),
+    successor: { role: verdict.successor.role, symbol: verdict.successor.symbol },
+    sides: Object.fromEntries(Object.entries(capture.sides).map(([name, side]) => [name, {
+      pid: side.pid,
+      termination: side.termination,
+      claims: side.samples.map((sample) => sample.readings.claim),
+      providers: side.samples.map((sample) => sample.provider.role + '/' + sample.provider.symbol),
+      duties: side.samples.map((sample) => sample.readings.duty),
+    }])),
+  };
+}
+
+async function handoverTrial(id, scenario) {
+  return execute(['handover-run', '--store', directory, '--id', id, '--site', 'residence', '--scenario', scenario]);
+}
+
 try {
   const normal = await trial('normal', 'normal');
   const draft = await trial('draft', 'draft');
@@ -53,7 +77,44 @@ try {
   assert.equal(index.items.length, 2);
   assert.equal(index.next, 'draft');
   await assert.rejects(trial('normal', 'blocked'), { code: 'CONFLICT' });
-  console.log(JSON.stringify({ trials: [normal, draft, reserve, review].map(snapshot), comparisons, attestation, coverage, index }));
+
+  // Dual-console handover drills: one orderly replacement that stays
+  // continuous, one preemptive takeover and one early release that do not.
+  const orderly = await handoverTrial('handover-orderly', 'orderly');
+  const preempt = await handoverTrial('handover-preempt', 'preempt');
+  const early = await handoverTrial('handover-early', 'early');
+  assert.equal(orderly.verdict.outcome, 'continuous');
+  assert.equal(orderly.verdict.reason, null);
+  assert.deepEqual(orderly.verdict.findings, []);
+  assert.equal(preempt.verdict.outcome, 'inconclusive');
+  assert.equal(preempt.verdict.reason, 'overlapping-claim');
+  assert.ok(preempt.verdict.findings.some(({ code }) => code === 'OVERLAPPING_CLAIM'));
+  assert.equal(early.verdict.outcome, 'inconclusive');
+  assert.equal(early.verdict.reason, 'early-exit');
+  const earlyCodes = early.verdict.findings.map(({ code }) => code);
+  assert.ok(earlyCodes.includes('EARLY_EXIT') && earlyCodes.includes('NO_CONTROLLER'));
+  // Both consoles really ran their own strategies and terminated cleanly.
+  for (const body of [orderly, preempt, early]) {
+    for (const side of ['primary', 'standby']) {
+      assert.deepEqual(body.capture.sides[side].termination, { code: 0, signal: null });
+      assert.ok(body.capture.sides[side].samples.every((sample) => sample.readings.duty >= 0));
+    }
+    const shown = await execute(['handover-show', '--store', directory, '--id', body.id]);
+    assert.deepEqual(shown, body);
+    const attested = await execute(['handover-attest', '--store', directory, '--id', body.id]);
+    assert.equal(attested.result, 'confirmed');
+  }
+  // The handover dossiers are queryable separately from single-controller trials.
+  const handoverIndex = await execute(['handover-list', '--store', directory]);
+  assert.deepEqual(handoverIndex.items.map(({ id }) => id).sort(),
+    ['handover-early', 'handover-orderly', 'handover-preempt']);
+
+  console.log(JSON.stringify({
+    trials: [normal, draft, reserve, review].map(snapshot),
+    comparisons, attestation, coverage, index,
+    handovers: [orderly, preempt, early].map(handoverSnapshot),
+    handoverIndex,
+  }));
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
